@@ -1,0 +1,81 @@
+"""Constantes compartidas del servidor.
+
+Centralizar estos valores evita "números mágicos" repartidos por el código.
+Si mañana cambia el puerto, el tamaño de frame o la versión del protocolo,
+se modifica acá y el resto del servidor usa el mismo valor.
+"""
+
+import struct
+
+# ---------------------------------------------------------------------------
+# Protocolo
+# ---------------------------------------------------------------------------
+
+# MAGIC son 2 bytes fijos al inicio de cada paquete UDP.
+# Sirven para descartar rápido basura que llegue al puerto (otro programa,
+# paquete corrupto, escaneo, etc.). b"MF" = "MakakinhoFalante".
+MAGIC = b"MF"
+
+# VERSION identifica la versión del formato de cabecera.
+# Si en el futuro cambia la estructura del paquete, se incrementa este número
+# para poder rechazar o migrar paquetes incompatibles.
+VERSION = 1
+
+# HEADER_FMT es el formato de struct para la cabecera:
+#   <  = little-endian (orden de bytes estándar en x86/ARM, explícito y portable)
+#   2s = 2 bytes: magic
+#   B  = unsigned char (1 byte): version (0-255)
+#   B  = unsigned char (1 byte): flags (bits reservados para futuro uso)
+#   I  = unsigned int (4 bytes): seq, número de secuencia
+#   Q  = unsigned long long (8 bytes): timestamp_ms, marca de tiempo en ms
+# Total: 2 + 1 + 1 + 4 + 8 = 16 bytes.
+HEADER_FMT = "<2sBBIQ"
+
+# HEADER_SIZE se calcula desde el formato, no se hardcodea como 16.
+# Así, si HEADER_FMT cambia, el tamaño se actualiza solo.
+HEADER_SIZE = struct.calcsize(HEADER_FMT)
+
+# ---------------------------------------------------------------------------
+# Audio
+# ---------------------------------------------------------------------------
+
+# Frecuencia de muestreo: 48000 muestras por segundo.
+# VB-Cable y la mayoría de dispositivos modernos trabajan bien a 48 kHz.
+SAMPLE_RATE = 48000
+
+# Canales en el transporte/captura. Mono basta para voz y ahorra ancho de banda.
+CHANNELS = 1
+
+# Canales de salida al dispositivo de audio. VB-Cable es estéreo; en Fase 2
+# duplicaremos el mono a L/R para que se escuche en ambos canales.
+OUTPUT_CHANNELS = 2
+
+# Bytes por muestra. PCM 16-bit signed = 2 bytes por muestra.
+BYTES_PER_SAMPLE = 2
+
+# Duración de cada frame de audio en milisegundos.
+# 10 ms es un compromiso común: baja latencia y payload chico (cabe en un UDP).
+FRAME_MS = 10
+
+# Cantidad de muestras por frame: 48000 * 10 / 1000 = 480 muestras.
+# La división entera // garantiza un entero exacto.
+SAMPLES_PER_FRAME = SAMPLE_RATE * FRAME_MS // 1000
+
+# Tamaño del payload de audio en bytes: 480 muestras * 1 canal * 2 bytes = 960.
+PAYLOAD_BYTES = SAMPLES_PER_FRAME * CHANNELS * BYTES_PER_SAMPLE
+
+# ---------------------------------------------------------------------------
+# Red
+# ---------------------------------------------------------------------------
+
+# IP de escucha. "0.0.0.0" significa "todas las interfaces" de la PC.
+# Permite recibir paquetes por RNDIS, Wi-Fi o localhost sin cambiar código.
+UDP_IP = "0.0.0.0"
+
+# Puerto UDP de escucha. Debe coincidir con el que configura el cliente Android
+# y con la regla de firewall de Windows.
+UDP_PORT = 5005
+
+# Tamaño máximo que aceptamos en recvfrom. Incluye cabecera + payload esperado
+# + un margen para detectar paquetes anómalos grandes sin reservar memoria de más.
+MAX_PACKET_SIZE = HEADER_SIZE + PAYLOAD_BYTES + 512
