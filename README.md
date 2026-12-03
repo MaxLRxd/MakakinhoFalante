@@ -26,7 +26,8 @@ Convertí tu celular Android en el micrófono de tu PC con Windows, sin instalar
 - Android Studio (para compilar el cliente)
 
 ### Red
-- PC y celular en la misma red WiFi local
+- PC y celular en la misma red local (WiFi o USB tethering/RNDIS)
+- Firewall de Windows debe permitir UDP entrante en el puerto elegido (el server puede solicitarlo automáticamente)
 
 ## Estructura del proyecto
 
@@ -46,23 +47,47 @@ MakakinhoFalante/
 Descargalo de https://vb-audio.com/Cable/, instalalo y reiniciá la PC. Vas a ver dos nuevos dispositivos de audio: `CABLE Input` y `CABLE Output`.
 
 ### 2. Preparar el servidor (PC)
+
+**Opción A - Desarrollo (Python):**
 ```bash
 cd server
 pip install -r requirements.txt
-python main.py
+python -m server.main --port 5005
 ```
-El servidor queda escuchando en el puerto UDP configurado y reproduce todo lo que recibe hacia `CABLE Input`.
+
+**Opción B - Ejecutable Windows (sin Python):**
+Distribuí la carpeta completa `dist\MakakinhoServer\` (incluye `_internal\`). Ejecutá:
+```powershell
+.\MakakinhoServer.exe --port 5005
+```
+El servidor verifica/solicita la regla de firewall UDP (UAC) al iniciar. Si la rechazás, muestra el comando manual.
+
+El servidor reproduce lo recibido hacia `CABLE Input`.
 
 ### 3. Instalar y correr el cliente Android
-Abrí `android-client/` en Android Studio, compilá e instalá la app en tu teléfono. Ingresá la IP local de tu PC (la ves con `ipconfig` en la terminal de Windows) y el puerto, y arrancá la transmisión.
+Abrí `android-client/` en Android Studio, compilá e instalá la app en tu teléfono. Ingresá la IP de la PC (en RNDIS/USB tethering, `ipconfig` en la interfaz `Remote NDIS...`) y el puerto, y arrancá la transmisión.
+
+> La IP RNDIS puede cambiar al reconectar USB; verificá con `ipconfig` antes de cada sesión.
 
 ### 4. Seleccionar el micrófono en tu app
 En Discord, Zoom, OBS, etc., elegí **CABLE Output** como dispositivo de entrada de audio.
 
+## Estado
+
+- [x] Protocolo UDP + validación + stats
+- [x] Jitter buffer + reproducción por `sounddevice` hacia CABLE Input
+- [x] Cliente Android: captura mic, foreground service, envío UDP
+- [x] Integración VB-Cable validada (Discord/OBS reconoce CABLE Output)
+- [x] Firewall Windows: detección/solicitud UAC/fallback manual
+- [x] Empaquetado servidor `--onedir` (PyInstaller)
+
 ## Roadmap / Mejoras pendientes
 
+- [ ] Validación manual UAC en sesión sin admin / PC limpia
+- [ ] Reconexión automática y timeout si el celular desaparece
+- [ ] Jitter buffer adaptativo y compensación de drift de reloj
+- [ ] Token compartido opcional (descartar emisores no autorizados)
 - [ ] Compresión con Opus para reducir ancho de banda
-- [ ] Reconexión automática si se corta la red
-- [ ] Jitter buffer para suavizar cortes
-- [ ] Control de volumen/mute desde la app
-- [ ] Empaquetar el servidor como ejecutable (.exe) para no depender de Python instalado
+- [ ] Control de volumen/mute y VU meter en la app
+- [ ] Conexión automática en mobile (descubrir servidor sin tipear IP/puerto; entrada manual como fallback)
+- [ ] Autodescubrimiento mDNS/Bonjour o anuncio UDP del servidor

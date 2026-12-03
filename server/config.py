@@ -17,23 +17,26 @@ import struct
 MAGIC = b"MF"
 
 # VERSION identifica la versión del formato de cabecera.
-# Si en el futuro cambia la estructura del paquete, se incrementa este número
-# para poder rechazar o migrar paquetes incompatibles.
-VERSION = 1
+# v2 agrega soporte opcional de token y flags (mute/silence/discovery compat).
+VERSION = 2
 
 # HEADER_FMT es el formato de struct para la cabecera:
-#   <  = little-endian (orden de bytes estándar en x86/ARM, explícito y portable)
+#   <  = little-endian
 #   2s = 2 bytes: magic
-#   B  = unsigned char (1 byte): version (0-255)
-#   B  = unsigned char (1 byte): flags (bits reservados para futuro uso)
-#   I  = unsigned int (4 bytes): seq, número de secuencia
-#   Q  = unsigned long long (8 bytes): timestamp_ms, marca de tiempo en ms
-# Total: 2 + 1 + 1 + 4 + 8 = 16 bytes.
+#   B  = 1 byte: version
+#   B  = 1 byte: flags
+#   I  = 4 bytes: seq uint32
+#   Q  = 8 bytes: timestamp_ms uint64
+# Total: 16 bytes.
 HEADER_FMT = "<2sBBIQ"
-
-# HEADER_SIZE se calcula desde el formato, no se hardcodea como 16.
-# Así, si HEADER_FMT cambia, el tamaño se actualiza solo.
 HEADER_SIZE = struct.calcsize(HEADER_FMT)
+
+# Flags de protocolo
+FLAG_MUTE = 0x01      # payload debe tratarse como silencio
+FLAG_SILENCE = 0x02   # VAD detectó silencio; payload puede ser silencio
+FLAG_TOKEN = 0x04     # paquete incluye token uint32 antes del payload de audio
+
+TOKEN_BYTES = 4       # uint32 shared token cuando FLAG_TOKEN está activo
 
 # ---------------------------------------------------------------------------
 # Audio
@@ -64,17 +67,19 @@ OUTPUT_DEVICE_NAME = "CABLE Input"
 PREFERRED_HOST_APIS = ("Windows WASAPI", "MME")
 
 # ---------------------------------------------------------------------------
-# Jitter buffer / reproducción (Fase 2)
+# Jitter buffer / reproducción (Fase 2+5)
 # ---------------------------------------------------------------------------
 
-# Tamaño objetivo del jitter buffer en milisegundos. Acumula frames antes de
-# empezar a reproducir para absorber variaciones de llegada (jitter de red).
-# 120 ms = 12 frames de 10 ms: buen compromiso inicial entre estabilidad y latencia.
+# Objetivo base de jitter buffer. En modo adaptativo se ajusta dinámicamente.
 JITTER_BUFFER_MS = 120
-
-# Tamaño máximo del buffer. Si se llena por encima de esto, descartamos frames
-# viejos para evitar que la latencia crezca sin límite.
+JITTER_BUFFER_MIN_MS = 60
 JITTER_BUFFER_MAX_MS = 400
+ADAPTIVE_JITTER = True
+JITTER_ADAPT_WINDOW = 100  # frames para estimar varianza
+JITTER_ADAPT_STEP_MS = 20
+
+# Si no llegan paquetes por este tiempo, se considera desconectado.
+RECONNECT_TIMEOUT_MS = 1500
 
 # Cantidad de frames por bloque de audio que pide el callback de sounddevice.
 # 1 frame = 10 ms; coincide con el tamaño de paquete que recibimos por UDP.
@@ -109,6 +114,14 @@ UDP_PORT = 5005
 # Nombre base de la regla de firewall creada por la app. Se le agrega el puerto.
 FIREWALL_RULE_PREFIX = "MakakinhoFalante UDP"
 
+# Descubrimiento automático: el servidor anuncia su presencia por UDP broadcast.
+DISCOVERY_PORT = 5006
+DISCOVERY_INTERVAL_MS = 1000
+DISCOVERY_MAGIC = b"MFDS"
+
+# Token compartido opcional (0 = deshabilitado). Si se configura, el cliente debe enviarlo.
+SHARED_TOKEN = 0
+
 # Tamaño máximo que aceptamos en recvfrom. Incluye cabecera + payload esperado
-# + un margen para detectar paquetes anómalos grandes sin reservar memoria de más.
-MAX_PACKET_SIZE = HEADER_SIZE + PAYLOAD_BYTES + 512
+# + token opcional + margen.
+MAX_PACKET_SIZE = HEADER_SIZE + TOKEN_BYTES + PAYLOAD_BYTES + 512

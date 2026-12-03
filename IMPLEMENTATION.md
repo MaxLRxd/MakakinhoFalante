@@ -199,7 +199,7 @@ Una vez que el flujo básico funciona, atacar estos problemas en orden de impact
 - **Compresión Opus**: reducir ancho de banda si vas a usar datos móviles o WiFi débil (librerías: `opuslib` en Python, códecs nativos en Android).
 - **Control remoto**: botón de mute/unmute, indicador de nivel de audio (VU meter) en la app.
 - **Empaquetado del servidor**: `pyinstaller` para generar un `.exe` y no depender de Python instalado en la PC.
-- **Autodescubrimiento**: usar mDNS/Bonjour para que la app encuentre la IP de la PC sin tipearla a mano.
+- **Conexión automática mobile**: la app Android no debería requerir tipear IP/puerto en el flujo normal. Evaluar mDNS/Bonjour, anuncio UDP broadcast/multicast del servidor, QR/código de emparejamiento o reconexión al último servidor conocido. UX objetivo: detectar servidor, mostrarlo en lista, conectar con un toque y mantener entrada manual como fallback/override.
 - **UX de firewall en PC**: implementar el flujo automático de detección/solicitud UAC/creación de regla y el fallback manual documentado arriba.
 
 ---

@@ -22,12 +22,13 @@
         android:id="@+id/hostInput"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
+        android:layout_marginTop="60dp"
         android:hint="@string/host_hint"
         android:importantForAutofill="no"
         android:inputType="textUri"
         android:text="@string/default_host"
         app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintHorizontal_bias="0.0"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/title" />
 
@@ -35,12 +36,13 @@
         android:id="@+id/portInput"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
+        android:layout_marginTop="52dp"
         android:hint="@string/port_hint"
         android:importantForAutofill="no"
         android:inputType="number"
         android:text="@string/default_port"
         app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintHorizontal_bias="1.0"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/hostInput" />
 

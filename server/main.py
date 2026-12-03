@@ -12,20 +12,32 @@ La red produce; el audio consume. El buffer los desacopla para absorber jitter.
 """
 
 import argparse
+import json
 import socket
+import threading
 import time
 
 from .config import (
+    ADAPTIVE_JITTER,
     BLOCK_FRAMES,
+    DISCOVERY_INTERVAL_MS,
+    DISCOVERY_MAGIC,
+    DISCOVERY_PORT,
+    FLAG_MUTE,
+    FLAG_SILENCE,
+    JITTER_ADAPT_STEP_MS,
     JITTER_BUFFER_MAX_MS,
+    JITTER_BUFFER_MIN_MS,
     JITTER_BUFFER_MS,
     MAX_PACKET_SIZE,
     OUTPUT_CHANNELS,
     OUTPUT_DEVICE_NAME,
     PAYLOAD_BYTES,
     PREFERRED_HOST_APIS,
+    RECONNECT_TIMEOUT_MS,
     SAMPLE_RATE,
     SAMPLES_PER_FRAME,
+    SHARED_TOKEN,
     UDP_IP,
     UDP_PORT,
 )
@@ -58,6 +70,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sample-rate", type=int, default=SAMPLE_RATE, help="Sample rate de salida")
     parser.add_argument("--no-firewall-check", action="store_true", help="No verificar/crear regla de firewall")
     parser.add_argument("--firewall-check-only", action="store_true", help="Solo verificar firewall y salir")
+    parser.add_argument("--token", type=int, default=SHARED_TOKEN, help="Token compartido opcional (0=deshabilitado)")
+    parser.add_argument("--no-discovery", action="store_true", help="No anunciar servidor por UDP broadcast")
+    parser.add_argument("--no-adaptive-jitter", action="store_true", help="Deshabilita jitter buffer adaptativo")
     return parser
 
 
@@ -83,20 +98,45 @@ def main() -> None:
         if args.firewall_check_only:
             return
 
-    # --- Configuración del buffer ---
-    # Convertimos milisegundos a frames. Cada frame son 10 ms (SAMPLES_PER_FRAME).
+    # --- Configuraci?n del buffer ---
     frame_ms = SAMPLES_PER_FRAME * 1000 / args.sample_rate
     prebuffer_frames = max(1, int(JITTER_BUFFER_MS / frame_ms))
+    min_prebuffer_frames = max(1, int(JITTER_BUFFER_MIN_MS / frame_ms))
     max_frames = max(prebuffer_frames, int(JITTER_BUFFER_MAX_MS / frame_ms))
-
-    # El payload que viaja por UDP es PCM16 mono. frame_bytes es el tamaño de
-    # ese frame; el buffer trabaja en unidades de frame.
+    adapt_step = max(1, int(JITTER_ADAPT_STEP_MS / frame_ms))
     buffer = JitterBuffer(
         frame_bytes=PAYLOAD_BYTES,
         prebuffer_frames=prebuffer_frames,
         max_frames=max_frames,
+        min_prebuffer_frames=min_prebuffer_frames,
+        adapt_step_frames=adapt_step,
     )
+    silence = bytes(PAYLOAD_BYTES)
 
+    # --- Descubrimiento UDP ---
+    stop_discovery = threading.Event()
+
+    def discovery_loop() -> None:
+        sock_d = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock_d.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        payload = json.dumps({
+            "magic": "MFDS",
+            "name": socket.gethostname(),
+            "port": args.port,
+            "sample_rate": args.sample_rate,
+            "protocol": 2,
+        }).encode("utf-8")
+        msg = DISCOVERY_MAGIC + payload
+        while not stop_discovery.is_set():
+            try:
+                sock_d.sendto(msg, ("<broadcast>", DISCOVERY_PORT))
+            except Exception:
+                pass
+            stop_discovery.wait(DISCOVERY_INTERVAL_MS / 1000.0)
+        sock_d.close()
+
+    if not args.no_discovery:
+        threading.Thread(target=discovery_loop, name="discovery", daemon=True).start()
     # --- Selección y apertura de audio ---
     player = None
     if not args.no_audio:
@@ -140,13 +180,17 @@ def main() -> None:
 
     print(f"Escuchando UDP en {args.host}:{args.port}")
 
-    # --- Estado de secuencia / estadísticas ---
+    # --- Estado de secuencia / estad?sticas ---
     expected_seq = None
-    rx = bad = lost = dup = ooo = 0
+    rx = bad = lost = dup = ooo = unauth = 0
     last_report = time.monotonic()
     last_arrival = None
+    last_packet_at = None
+    connected = False
     jitters: list[float] = []
+    drift_samples = 0
     expected_period_ms = 1000.0 * SAMPLES_PER_FRAME / args.sample_rate
+    adaptive_jitter = ADAPTIVE_JITTER and not args.no_adaptive_jitter
 
     try:
         while True:
@@ -169,9 +213,16 @@ def main() -> None:
                     bad += 1
                     print(f"paquete inválido desde {addr}: {e}")
                 else:
+                    if args.token and pkt.token != (args.token & 0xFFFFFFFF):
+                        unauth += 1
+                        continue
+
+                    if not connected:
+                        connected = True
+                        print(f"Fuente conectada: {addr}")
+                    last_packet_at = now
                     rx += 1
 
-                    # Seguimiento de secuencia con wraparound uint32.
                     if expected_seq is None:
                         expected_seq = (pkt.seq + 1) & 0xFFFFFFFF
                     else:
@@ -180,6 +231,11 @@ def main() -> None:
                             expected_seq = (pkt.seq + 1) & 0xFFFFFFFF
                         elif diff > 0:
                             lost += diff
+                            if player is not None:
+                                missing = min(diff, 10)
+                                drift_samples += missing
+                                for _ in range(missing):
+                                    buffer.push(silence)
                             expected_seq = (pkt.seq + 1) & 0xFFFFFFFF
                         else:
                             if diff == -1:
@@ -187,31 +243,39 @@ def main() -> None:
                             else:
                                 ooo += 1
 
-                    # Jitter simple de inter-arrival.
                     if last_arrival is not None:
                         inter_arrival_ms = (now - last_arrival) * 1000.0
                         jitters.append(abs(inter_arrival_ms - expected_period_ms))
                     last_arrival = now
 
-                    # Empujamos el payload PCM16 mono al jitter buffer. El callback
-                    # de audio lo consumirá a su ritmo; este push es no bloqueante
-                    # salvo el lock corto interno del buffer.
                     if player is not None:
-                        buffer.push(pkt.payload)
+                        payload = silence if (pkt.flags & (FLAG_MUTE | FLAG_SILENCE)) else pkt.payload
+                        buffer.push(payload)
 
-            # Reporte periódico.
+            # Detecci?n de desconexi?n / reconexi?n
+            if connected and last_packet_at is not None and (now - last_packet_at) * 1000 > RECONNECT_TIMEOUT_MS:
+                connected = False
+                expected_seq = None
+                last_arrival = None
+                buffer.reset()
+                print(f"Fuente desconectada: sin paquetes por {RECONNECT_TIMEOUT_MS} ms; esperando reconexi?n")
+
+            # Reporte peri?dico.
             if now - last_report >= 1.0:
                 jitter_ms = (sum(jitters) / len(jitters)) if jitters else 0.0
                 total = rx + lost
                 loss_pct = (lost / total * 100.0) if total else 0.0
+                if adaptive_jitter and jitters:
+                    buffer.adapt(jitter_ms)
                 buf = buffer.stats()
                 print(
-                    f"rx={rx} loss={lost}({loss_pct:.2f}%) "
-                    f"dup={dup} ooo={ooo} bad={bad} jitter~{jitter_ms:.2f}ms "
-                    f"buf={buf.queued_frames} pre={int(buf.prebuffering)} "
-                    f"und={buf.underruns} ovr={buf.overruns}"
+                    f"rx={rx} loss={lost}({loss_pct:.2f}%) dup={dup} ooo={ooo} bad={bad} unauth={unauth} "
+                    f"jitter~{jitter_ms:.2f}ms buf={buf.queued_frames} tgt={buffer.target_prebuffer_frames} "
+                    f"pre={int(buf.prebuffering)} und={buf.underruns} ovr={buf.overruns} drift={drift_samples} "
+                    f"{'up' if connected else 'wait'}"
                 )
-                rx = bad = lost = dup = ooo = 0
+                rx = bad = lost = dup = ooo = unauth = 0
+                drift_samples = 0
                 jitters.clear()
                 last_report = now
 

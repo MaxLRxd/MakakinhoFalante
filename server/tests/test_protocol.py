@@ -40,12 +40,12 @@ def test_round_trip():
 
     pkt = decode(raw)
 
-    # Comparamos contra el dataclass completo; esto verifica todos los campos.
     assert pkt == Packet(
         version=VERSION,
-        flags=7,
+        flags=3,
         seq=42,
         timestamp_ms=123456789,
+        token=None,
         payload=payload,
     )
 
@@ -81,6 +81,15 @@ def test_bad_version_raises():
     raw[2] = 99  # offset 2: campo version (2 bytes magic + 1 byte version)
     with pytest.raises(ProtocolError, match="versión no soportada"):
         decode(bytes(raw))
+
+
+def test_token_round_trip():
+    payload = bytes(PAYLOAD_BYTES)
+    raw = encode(seq=1, timestamp_ms=2, payload=payload, token=0xAABBCCDD)
+    pkt = decode(raw)
+    assert pkt.token == 0xAABBCCDD
+    assert pkt.flags & 0x04
+    assert pkt.payload == payload
 
 
 def test_odd_payload_raises():

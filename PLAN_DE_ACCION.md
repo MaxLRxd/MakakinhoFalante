@@ -38,9 +38,9 @@ Tareas:
 - [x] Verificar Python 3.10+ y crear entorno virtual en `server/`.
 - [x] Instalar dependencias: `sounddevice`, `numpy`.
 - [x] Verificar `sd.query_devices()` y localizar `CABLE Input`.
-- [x] Identificar la IP de la PC en el adaptador RNDIS (`Ethernet 2`): **`<IP_PC_RNDIS>`** (gateway/DHCP del celular: `<IP_GATEWAY_CELULAR>`).
-- [ ] Crear regla de firewall de entrada UDP para el puerto elegido (por defecto 5005), aplicable a todos los perfiles.
-- [ ] Crear proyecto Kotlin en Android Studio, API mínima 26, y compilar vacío en el dispositivo.
+- [x] Identificar la IP de la PC en el adaptador RNDIS (`Ethernet 2`): **`<IP_PC_RNDIS>`** (gateway/DHCP `<IP_GATEWAY_CELULAR>`).
+- [x] Crear regla de firewall de entrada UDP para el puerto elegido (por defecto 5005), aplicable a todos los perfiles. *(automatizado en server con UAC/fallback; falta validar UAC en sesión sin admin)*
+- [x] Crear proyecto Kotlin en Android Studio, API mínima 26, y compilar vacío en el dispositivo.
 
 **Criterio de aceptación:** VB-Cable visible, `sounddevice` lista `CABLE Input`, firewall permite el puerto UDP en el adaptador RNDIS y la app vacía corre en el teléfono.
 
@@ -128,11 +128,11 @@ Entregables:
 - `server/tests/test_protocol.py` — round-trip de serialización, paquetes corruptos/truncados.
 
 Tareas:
-- [ ] Definir formato de cabecera y documentarlo en el código.
-- [ ] Implementar `encode(seq, timestamp, payload) -> bytes` y `decode(bytes) -> header + payload` con validación.
-- [ ] Loop UDP con `recvfrom` de tamaño máximo acotado.
-- [ ] Logging claro: tasa de paquetes, pérdidas estimadas por `seq`, latencia por timestamp.
-- [ ] Script de prueba `server/tools/send_dummy.py` que envíe frames falsos.
+- [x] Definir formato de cabecera y documentarlo en el código.
+- [x] Implementar `encode(seq, timestamp, payload) -> bytes` y `decode(bytes) -> header + payload` con validación.
+- [x] Loop UDP con `recvfrom` de tamaño máximo acotado.
+- [x] Logging claro: tasa de paquetes, pérdidas estimadas por `seq`, latencia por timestamp.
+- [x] Script de prueba `server/tools/send_dummy.py` que envíe frames falsos.
 
 **Criterio de aceptación:** el servidor recibe paquetes del script de prueba, valida la cabecera y reporta secuencia y latencia sin crashear ante paquetes basura.
 
@@ -148,12 +148,12 @@ Entregables:
 - `server/main.py` — orquestación: hilo de recepción UDP + stream de audio.
 
 Tareas:
-- [ ] Implementar ring buffer con capacidad objetivo (ej. 60–120 ms) y política de arranque/rebuffer.
-- [ ] Callback de audio que entrega exactamente `frames_per_block` samples; rellenar con silencio ante underrun.
-- [ ] Descarte de frames viejos ante overrun para mantener latencia acotada.
-- [ ] Selección de dispositivo: resolver `CABLE Input` por nombre + host API (`Windows WASAPI` → `MME`), con logging de cuál se usó y fallback a la salida por defecto.
-- [ ] Guardar `len(data) % 2 == 0` antes de `np.frombuffer(dtype='<i2')`.
-- [ ] Métricas: latencia de red, nivel de buffer, underruns/overruns.
+- [x] Implementar ring buffer con capacidad objetivo (ej. 60-120 ms) y pol?tica de arranque/rebuffer.
+- [x] Callback de audio que entrega exactamente `frames_per_block` samples; rellenar con silencio ante underrun.
+- [x] Descarte de frames viejos ante overrun para mantener latencia acotada.
+- [x] Selecci?n de dispositivo: resolver `CABLE Input` por nombre + host API (`Windows WASAPI` ? `MME`), permitir override con `--device`.
+- [x] Guardar `len(data) % 2 == 0` antes de `np.frombuffer(dtype='<i2')`.
+- [x] M?tricas: latencia de red, nivel de buffer, underruns/overruns.
 
 **Criterio de aceptación:** con el script de prueba (o un WAV reproducido por UDP) se escucha audio continuo sin clicks ni crecimiento de latencia durante 10+ minutos.
 
@@ -172,13 +172,13 @@ Entregables:
   - Permisos runtime y notificación persistente.
 
 Tareas:
-- [ ] Permiso runtime `RECORD_AUDIO` con manejo de denegación.
-- [ ] Declarar `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `POST_NOTIFICATIONS`; arrancar service según restricciones de Android 12+/14.
-- [ ] Captura en hilo/coroutine fuera del main thread.
-- [ ] Empaquetar con la misma cabecera que `server/protocol.py` y secuencia incremental + timestamp del reloj del teléfono.
-- [ ] Asegurar que el socket salga por la interfaz de tethering; si la app queda atada a la red por defecto (datos móviles), bindear el `DatagramSocket` a la IP local del celular en RNDIS (el gateway).
-- [ ] Manejo de `AudioRecord` no inicializado y liberación correcta al detener.
-- [ ] (Opcional) Verificar que ADB y USB tethering coexistan; si entran en conflicto, usar depuración inalámbrica para desplegar.
+- [x] Permiso runtime `RECORD_AUDIO` con manejo de denegaci?n.
+- [x] Declarar `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `POST_NOTIFICATIONS`; arrancar servicio foreground tipo `microphone`.
+- [x] Captura en hilo/coroutine fuera del main thread.
+- [x] Empaquetar con la misma cabecera que `server/protocol.py` y secuencia incremental + timestamp del reloj monot?nico.
+- [x] Asegurar que el socket salga por la interfaz de tethering; si la app queda atada a la red por defecto, el micr?fono no llega al PC. *(heur?stica bind misma /24; validar en m?s escenarios)*
+- [x] Manejo de `AudioRecord` no inicializado y liberaci?n correcta al detener.
+- [ ] (Opcional) Verificar que ADB y USB tethering coexistan; si entran en conflicto, usar depuraci?n inal?mbrica.
 - [ ] (Opcional) Selector de input `MIC` / `VOICE_COMMUNICATION` / `UNPROCESSED`.
 
 **Criterio de aceptación:** hablando al celular se escucha la voz en la PC con latencia percibida baja y sin cortes al minimizar la app; los paquetes salen por la interfaz RNDIS (no por datos móviles).
@@ -190,10 +190,10 @@ Tareas:
 **Objetivo:** enrutar la reproducción a `CABLE Input` y validar en una app real.
 
 Tareas:
-- [ ] Configurar el servidor para usar `CABLE Input` (ya soportado por nombre) y confirmar en logs.
-- [ ] En Discord/Zoom/OBS seleccionar **`CABLE Output`** como micrófono.
-- [ ] Validar con grabación en OBS o llamada de prueba.
-- [ ] Confirmar que el sample rate del stream coincide con VB-Cable (48000).
+- [x] Configurar el servidor para usar `CABLE Input` (ya soportado por nombre) y confirmar en logs.
+- [x] En Discord/Zoom/OBS seleccionar **`CABLE Output`** como micrófono.
+- [x] Validar con grabación en OBS o llamada de prueba. *(confirmado por usuario en Discord/OBS)*
+- [x] Confirmar que el sample rate del stream coincide con VB-Cable (48000).
 
 **Criterio de aceptación:** una app externa reconoce el audio del celular como micrófono sin distorsión ni desincronización.
 
@@ -219,8 +219,8 @@ Tareas:
 
 - [ ] Compresión Opus (`opuslib` en Python, códec nativo en Android).
 - [ ] Control remoto: mute/unmute y VU meter en la app.
-- [ ] Autodescubrimiento mDNS/Bonjour para evitar tipear la IP.
-- [ ] Empaquetado del servidor con PyInstaller (incluir hook de PortAudio).
+- [ ] Autodescubrimiento/conexión automática mobile: evitar ingreso manual de IP/puerto. Opciones a evaluar: mDNS/Bonjour (`_makakinho._udp`), broadcast UDP de anuncio del servidor, QR/código de emparejamiento, o "último servidor conocido" + escaneo rápido. La app debe mostrar servidores detectados, permitir conectar con un toque y conservar override manual.
+- [x] Empaquetado del servidor con PyInstaller (incluir hook de PortAudio). *(--onedir, script build_windows.ps1, launcher run_server.py)*
 - [ ] Documentar protocolo y arquitectura final en `README.md`.
 
 ---

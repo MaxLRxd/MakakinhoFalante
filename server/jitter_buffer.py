@@ -53,98 +53,67 @@ class JitterBuffer:
         frame_bytes: int,
         prebuffer_frames: int,
         max_frames: int,
+        min_prebuffer_frames: int | None = None,
+        adapt_step_frames: int = 2,
     ) -> None:
-        # Validaciones tempranas: fallar en la construcción es mejor que tener
-        # un buffer con comportamiento indefinido durante la reproducción.
         if frame_bytes <= 0:
             raise ValueError("frame_bytes debe ser > 0")
         if prebuffer_frames < 0:
             raise ValueError("prebuffer_frames no puede ser negativo")
         if max_frames <= 0:
             raise ValueError("max_frames debe ser > 0")
+        min_pf = prebuffer_frames if min_prebuffer_frames is None else min_prebuffer_frames
+        if min_pf < 0 or min_pf > max_frames:
+            raise ValueError("min_prebuffer_frames inválido")
         if prebuffer_frames > max_frames:
             raise ValueError("prebuffer_frames no puede ser mayor que max_frames")
 
-        # Tamaño fijo de cada frame en bytes. Lo usamos para validar push y para
-        # generar silencio del tamaño correcto en pop.
         self._frame_bytes = frame_bytes
-
-        # Cuántos frames acumular antes de empezar a entregar audio real.
         self._prebuffer_frames = prebuffer_frames
-
-        # Límite máximo de frames en cola. Protege contra latencia creciente.
+        self._min_prebuffer_frames = min_pf
+        self._max_prebuffer_frames = max_frames
+        self._adapt_step_frames = max(1, adapt_step_frames)
         self._max_frames = max_frames
-
-        # deque es una cola doblemente enlazada eficiente para append/popleft O(1).
-        # La usamos como FIFO: la red hace append a la derecha, el audio saca por la izquierda.
         self._queue: deque[bytes] = deque()
-
-        # Lock para sincronizar acceso entre hilo de red y callback de audio.
         self._lock = threading.Lock()
-
-        # Estado de prebuffering. Empieza en True si pedimos prebuffer; si
-        # prebuffer_frames es 0, arrancamos entregando audio inmediatamente.
         self._prebuffering = prebuffer_frames > 0
-
-        # Contadores acumulados desde la creación/reset. Útiles para el reporte.
-        self._underruns = 0  # veces que faltó audio y entregamos silencio
-        self._overruns = 0   # frames descartados por exceso de buffer
-
-        # Silencio PCM16: bytes en cero. Se crea una vez y se reutiliza.
+        self._underruns = 0
+        self._overruns = 0
         self._silence = bytes(frame_bytes)
 
     @property
     def frame_bytes(self) -> int:
         return self._frame_bytes
 
+    @property
+    def target_prebuffer_frames(self) -> int:
+        with self._lock:
+            return self._prebuffer_frames
+
     def push(self, frame: bytes) -> None:
-        """Inserta un frame recibido por red.
-
-        Si el frame no tiene el tamaño esperado, se ignora. Esto evita mezclar
-        frames inválidos que romperían el ritmo del callback.
-
-        Si la cola está llena, descartamos el frame más viejo (popleft) antes de
-        agregar el nuevo. Descartar viejo mantiene la latencia acotada; descartar
-        el nuevo haría que el audio se "congele" en el pasado.
-        """
+        """Inserta un frame recibido por red."""
         if len(frame) != self._frame_bytes:
             return
 
         with self._lock:
             if len(self._queue) >= self._max_frames:
-                # Overrun: el productor (red) llenó el buffer. Tiramos el más viejo.
                 self._queue.popleft()
                 self._overruns += 1
 
             self._queue.append(frame)
-
-            # Si estábamos en prebuffering y ya juntamos suficiente, habilitamos salida.
             if self._prebuffering and len(self._queue) >= self._prebuffer_frames:
                 self._prebuffering = False
 
     def pop(self) -> bytes:
-        """Entrega el próximo frame para el callback de audio.
-
-        Debe ser rápido y no bloquearse esperando red. Si no hay datos, devuelve
-        silencio y cuenta underrun.
-
-        Returns:
-            bytes: frame PCM16 de exactamente `frame_bytes`.
-        """
+        """Entrega el próximo frame para el callback de audio."""
         with self._lock:
-            # Durante el prebuffering no entregamos audio real aunque haya algo;
-            # esperamos acumular margen para absorber jitter.
             if self._prebuffering:
                 return self._silence
 
             if self._queue:
                 return self._queue.popleft()
 
-            # No hay frames disponibles: underrun. Entregamos silencio para que el
-            # callback siempre tenga datos a tiempo y no haga glitch por falta de write.
             self._underruns += 1
-            # Volvemos a prebuffering para acumular nuevamente antes de reanudar.
-            # Esto evita el "chattering" de reproducir 1 frame, underrun, 1 frame...
             if self._prebuffer_frames > 0:
                 self._prebuffering = True
             return self._silence
@@ -158,6 +127,18 @@ class JitterBuffer:
                 overruns=self._overruns,
                 prebuffering=self._prebuffering,
             )
+
+    def adapt(self, jitter_ms: float) -> int:
+        """Ajusta prebuffer objetivo según jitter observado. Retorna nuevo objetivo en frames."""
+        with self._lock:
+            old = self._prebuffer_frames
+            if jitter_ms > 15.0 and self._prebuffer_frames < self._max_prebuffer_frames:
+                self._prebuffer_frames = min(self._max_prebuffer_frames, self._prebuffer_frames + self._adapt_step_frames)
+            elif jitter_ms < 5.0 and self._prebuffer_frames > self._min_prebuffer_frames:
+                self._prebuffer_frames = max(self._min_prebuffer_frames, self._prebuffer_frames - self._adapt_step_frames)
+            if self._prebuffer_frames != old and len(self._queue) < self._prebuffer_frames:
+                self._prebuffering = True
+            return self._prebuffer_frames
 
     def reset(self) -> None:
         """Limpia el buffer y contadores.
