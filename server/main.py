@@ -29,6 +29,7 @@ from .config import (
     UDP_IP,
     UDP_PORT,
 )
+from .firewall import ensure_firewall_rule
 from .devices import format_device, list_output_devices, resolve_output_device
 from .jitter_buffer import JitterBuffer
 from .player import AudioPlayer
@@ -55,6 +56,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--list-devices", action="store_true", help="Lista dispositivos de salida y sale")
     parser.add_argument("--no-audio", action="store_true", help="Solo recibe/valida UDP, sin reproducir")
     parser.add_argument("--sample-rate", type=int, default=SAMPLE_RATE, help="Sample rate de salida")
+    parser.add_argument("--no-firewall-check", action="store_true", help="No verificar/crear regla de firewall")
+    parser.add_argument("--firewall-check-only", action="store_true", help="Solo verificar firewall y salir")
     return parser
 
 
@@ -68,6 +71,17 @@ def main() -> None:
         for dev in list_output_devices():
             print(format_device(dev))
         return
+
+    # --- Firewall (UX) ---
+    # Verificamos/solicitamos regla UDP entrante antes de abrir el socket, para que
+    # el primer paquete del celular no se pierda por bloqueo de Windows Firewall.
+    if not args.no_firewall_check:
+        fw = ensure_firewall_rule(args.port, auto_request=not args.firewall_check_only)
+        print(fw.message)
+        if not fw.ok:
+            print(f"Comando manual (PowerShell como Administrador):\n  {fw.manual_command}")
+        if args.firewall_check_only:
+            return
 
     # --- Configuración del buffer ---
     # Convertimos milisegundos a frames. Cada frame son 10 ms (SAMPLES_PER_FRAME).

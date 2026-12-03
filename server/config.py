@@ -106,6 +106,9 @@ UDP_IP = "0.0.0.0"
 # y con la regla de firewall de Windows.
 UDP_PORT = 5005
 
+# Nombre base de la regla de firewall creada por la app. Se le agrega el puerto.
+FIREWALL_RULE_PREFIX = "MakakinhoFalante UDP"
+
 # Tamaño máximo que aceptamos en recvfrom. Incluye cabecera + payload esperado
 # + un margen para detectar paquetes anómalos grandes sin reservar memoria de más.
 MAX_PACKET_SIZE = HEADER_SIZE + PAYLOAD_BYTES + 512
