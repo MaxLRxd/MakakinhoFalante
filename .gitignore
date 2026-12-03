@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Entorno y notas locales (no versionar)
+.env
+.env.*
+consola*.txt
+.local/
+
+# Android / Gradle
+android-client/.gradle/
+android-client/build/
+android-client/**/build/
+android-client/local.properties
+android-client/captures/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
