@@ -36,7 +36,21 @@ Instalar VB-Audio Virtual Cable (https://vb-audio.com/Cable/) y reiniciar. Verif
   ```
 
 ### Red
-Anotar la IP local de la PC (`ipconfig` → buscar la IPv4 de la red WiFi). Confirmar que el celular esté en la misma red y que el firewall de Windows no bloquee el puerto que vayas a usar (ej. UDP 5005).
+Anotar la IP local de la PC (`ipconfig` → buscar la IPv4 de la red WiFi/RNDIS). Confirmar que el celular esté en la misma red/interfaz y que el firewall de Windows no bloquee el puerto que vayas a usar (ej. UDP 5005).
+
+### Requisito UX: configuración automática de firewall (PC)
+
+La app/servidor de PC debe minimizar la fricción de red para usuarios no técnicos.
+
+- **Detección al iniciar**: verificar si existe una regla de entrada que permita UDP en el puerto configurado (por defecto `5005`).
+- **Solicitud automática**: si la regla no existe o no cubre el puerto, solicitar permiso para crearla. En Windows esto requiere elevación (UAC); la app debe pedir elevación solo para esta acción, explicar por qué la necesita y ejecutar únicamente la creación de la regla.
+- **Creación de regla**: crear una regla explícita y acotada, por ejemplo `MakakinhoFalante UDP <puerto>` (dirección Entrante, protocolo UDP, puerto local configurado, acción Permitir). No desactivar el firewall ni crear reglas amplias.
+- **Feedback al usuario**: informar claramente si la regla ya existe, si se creó correctamente, si el usuario rechazó UAC o si ocurrió un error.
+- **Fallback manual**: si no se puede elevar o el usuario rechaza la solicitud, mostrar el comando exacto para ejecutarlo en PowerShell como Administrador, por ejemplo:
+  ```powershell
+  New-NetFirewallRule -DisplayName "MakakinhoFalante UDP 5005" -Direction Inbound -Protocol UDP -LocalPort 5005 -Action Allow
+  ```
+- **Cambio de puerto**: si el usuario configura otro puerto, repetir la detección y, de ser necesario, la solicitud para el nuevo puerto.
 
 ---
 
@@ -186,6 +200,7 @@ Una vez que el flujo básico funciona, atacar estos problemas en orden de impact
 - **Control remoto**: botón de mute/unmute, indicador de nivel de audio (VU meter) en la app.
 - **Empaquetado del servidor**: `pyinstaller` para generar un `.exe` y no depender de Python instalado en la PC.
 - **Autodescubrimiento**: usar mDNS/Bonjour para que la app encuentre la IP de la PC sin tipearla a mano.
+- **UX de firewall en PC**: implementar el flujo automático de detección/solicitud UAC/creación de regla y el fallback manual documentado arriba.
 
 ---
 

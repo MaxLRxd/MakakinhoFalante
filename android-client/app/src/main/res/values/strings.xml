@@ -1,3 +1,13 @@
 <resources>
     <string name="app_name">MakakinhoFalante</string>
+    <string name="host_hint">IP del servidor (PC)</string>
+    <string name="port_hint">Puerto UDP</string>
+    <string name="default_host">10.77.240.218</string>
+    <string name="default_port">5005</string>
+    <string name="start">Iniciar</string>
+    <string name="stop">Detener</string>
+    <string name="status_idle">Inactivo</string>
+    <string name="status_starting">Iniciando...</string>
+    <string name="status_missing_permission">Falta permiso de micrófono</string>
+    <string name="status_missing_notification_permission">Falta permiso de notificaciones</string>
 </resources>
