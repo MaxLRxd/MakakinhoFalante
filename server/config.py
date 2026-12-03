@@ -46,9 +46,39 @@ SAMPLE_RATE = 48000
 # Canales en el transporte/captura. Mono basta para voz y ahorra ancho de banda.
 CHANNELS = 1
 
-# Canales de salida al dispositivo de audio. VB-Cable es estéreo; en Fase 2
-# duplicaremos el mono a L/R para que se escuche en ambos canales.
+# Canales de salida al dispositivo de audio. VB-Cable es estéreo; duplicamos
+# el mono a L/R al reproducir para que se escuche en ambos canales.
 OUTPUT_CHANNELS = 2
+
+# ---------------------------------------------------------------------------
+# Dispositivo de salida (Fase 2)
+# ---------------------------------------------------------------------------
+
+# Nombre buscado en la lista de dispositivos de sounddevice. No usamos índice
+# porque cambia entre reinicios/host APIs. La comparación es case-insensitive
+# y por subcadena, por eso "CABLE Input" matchea el nombre largo de VB-Cable.
+OUTPUT_DEVICE_NAME = "CABLE Input"
+
+# Orden de preferencia de host APIs. WASAPI suele dar menor latencia en Windows;
+# MME queda como fallback porque está casi siempre disponible.
+PREFERRED_HOST_APIS = ("Windows WASAPI", "MME")
+
+# ---------------------------------------------------------------------------
+# Jitter buffer / reproducción (Fase 2)
+# ---------------------------------------------------------------------------
+
+# Tamaño objetivo del jitter buffer en milisegundos. Acumula frames antes de
+# empezar a reproducir para absorber variaciones de llegada (jitter de red).
+# 120 ms = 12 frames de 10 ms: buen compromiso inicial entre estabilidad y latencia.
+JITTER_BUFFER_MS = 120
+
+# Tamaño máximo del buffer. Si se llena por encima de esto, descartamos frames
+# viejos para evitar que la latencia crezca sin límite.
+JITTER_BUFFER_MAX_MS = 400
+
+# Cantidad de frames por bloque de audio que pide el callback de sounddevice.
+# 1 frame = 10 ms; coincide con el tamaño de paquete que recibimos por UDP.
+BLOCK_FRAMES = 1
 
 # Bytes por muestra. PCM 16-bit signed = 2 bytes por muestra.
 BYTES_PER_SAMPLE = 2

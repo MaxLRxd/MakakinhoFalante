@@ -1,91 +1,147 @@
-"""Servidor UDP de Fase 1: recepción, validación y estadísticas.
+"""Servidor UDP de MakakinhoFalante.
 
-Este módulo NO reproduce audio todavía. Su único trabajo es:
-1. Escuchar paquetes UDP en un puerto.
-2. Validarlos con el protocolo.
-3. Medir continuidad de secuencia (pérdida, duplicados, fuera de orden).
-4. Mostrar estadísticas periódicas por consola.
+Fase 1: recepción, validación y estadísticas de paquetes UDP.
+Fase 2: además reproduce el audio recibido usando un jitter buffer y un
+OutputStream de sounddevice.
 
-La reproducción con jitter buffer y sounddevice llega en Fase 2. Separar esto
-permite verificar el transporte antes de meter la complejidad del audio.
+Flujo en Fase 2:
+    UDP recvfrom -> decode -> jitter_buffer.push(payload)
+    sounddevice callback -> jitter_buffer.pop() -> outdata (estéreo)
+
+La red produce; el audio consume. El buffer los desacopla para absorber jitter.
 """
 
 import argparse
 import socket
 import time
 
-from .config import MAX_PACKET_SIZE, UDP_IP, UDP_PORT
+from .config import (
+    BLOCK_FRAMES,
+    JITTER_BUFFER_MAX_MS,
+    JITTER_BUFFER_MS,
+    MAX_PACKET_SIZE,
+    OUTPUT_CHANNELS,
+    OUTPUT_DEVICE_NAME,
+    PAYLOAD_BYTES,
+    PREFERRED_HOST_APIS,
+    SAMPLE_RATE,
+    SAMPLES_PER_FRAME,
+    UDP_IP,
+    UDP_PORT,
+)
+from .devices import format_device, list_output_devices, resolve_output_device
+from .jitter_buffer import JitterBuffer
+from .player import AudioPlayer
 from .protocol import ProtocolError, decode, seq_diff
 
 
-def main() -> None:
-    """Punto de entrada del servidor.
+def build_parser() -> argparse.ArgumentParser:
+    """Crea el parser de argumentos CLI.
 
-    Se ejecuta con: python -m server.main [--host 0.0.0.0] [--port 5005]
+    Separamos esto en una función para mantener main() legible y para poder
+    testear el parseo si hiciera falta.
     """
-    # argparse permite pasar host/port por línea de comandos sin tocar config.py.
-    # Útil para pruebas o si el puerto 5005 está ocupado.
-    parser = argparse.ArgumentParser(description="Servidor UDP MakakinhoFalante (Fase 1)")
+    parser = argparse.ArgumentParser(description="Servidor UDP MakakinhoFalante")
     parser.add_argument("--host", default=UDP_IP, help="IP de escucha; 0.0.0.0 = todas las interfaces")
     parser.add_argument("--port", type=int, default=UDP_PORT, help="Puerto UDP de escucha")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--device",
+        default=None,
+        help=(
+            "Dispositivo de salida: índice, nombre, o 'default'. "
+            "Si se omite, busca CABLE Input por nombre (WASAPI->MME)."
+        ),
+    )
+    parser.add_argument("--list-devices", action="store_true", help="Lista dispositivos de salida y sale")
+    parser.add_argument("--no-audio", action="store_true", help="Solo recibe/valida UDP, sin reproducir")
+    parser.add_argument("--sample-rate", type=int, default=SAMPLE_RATE, help="Sample rate de salida")
+    return parser
 
+
+def main() -> None:
+    """Punto de entrada del servidor."""
+    args = build_parser().parse_args()
+
+    # --list-devices es un modo de ayuda/diagnóstico: imprime dispositivos y termina.
+    # Es útil para confirmar que VB-Cable está visible y qué host API tiene.
+    if args.list_devices:
+        for dev in list_output_devices():
+            print(format_device(dev))
+        return
+
+    # --- Configuración del buffer ---
+    # Convertimos milisegundos a frames. Cada frame son 10 ms (SAMPLES_PER_FRAME).
+    frame_ms = SAMPLES_PER_FRAME * 1000 / args.sample_rate
+    prebuffer_frames = max(1, int(JITTER_BUFFER_MS / frame_ms))
+    max_frames = max(prebuffer_frames, int(JITTER_BUFFER_MAX_MS / frame_ms))
+
+    # El payload que viaja por UDP es PCM16 mono. frame_bytes es el tamaño de
+    # ese frame; el buffer trabaja en unidades de frame.
+    buffer = JitterBuffer(
+        frame_bytes=PAYLOAD_BYTES,
+        prebuffer_frames=prebuffer_frames,
+        max_frames=max_frames,
+    )
+
+    # --- Selección y apertura de audio ---
+    player = None
+    if not args.no_audio:
+        # Resolvemos el dispositivo según lo pedido por CLI. Si no se pidió nada,
+        # buscamos CABLE Input por nombre con preferencia WASAPI->MME.
+        device = resolve_output_device(
+            requested=args.device,
+            name=OUTPUT_DEVICE_NAME,
+            preferred_hostapis=PREFERRED_HOST_APIS,
+        )
+        # Si el usuario no pidió default explícito y no encontramos CABLE Input,
+        # caemos al default del sistema pero avisamos: es mejor que el silencio total.
+        if device is None and args.device is None:
+            print("Aviso: no se encontró CABLE Input; usando salida default del sistema")
+        print(f"Salida de audio: {format_device(device)}")
+
+        # El dispositivo pasado a sounddevice puede ser el índice o None para default.
+        sd_device = device.index if device is not None else None
+        player = AudioPlayer(
+            buffer=buffer,
+            device=sd_device,
+            sample_rate=args.sample_rate,
+            channels=OUTPUT_CHANNELS,
+            block_frames=SAMPLES_PER_FRAME * BLOCK_FRAMES,
+        )
+        player.start()
+        print(
+            f"Audio iniciado: {args.sample_rate} Hz, {OUTPUT_CHANNELS}ch, "
+            f"block={SAMPLES_PER_FRAME * BLOCK_FRAMES} frames, "
+            f"prebuffer={prebuffer_frames} frames, max={max_frames} frames"
+        )
+
+    # --- Socket UDP ---
     # AF_INET = IPv4. SOCK_DGRAM = UDP (datagramas, sin conexión).
-    # TCP (SOCK_STREAM) sería otra opción, pero para audio en tiempo real
-    # preferimos UDP por menor latencia y porque perder un frame viejo es mejor
-    # que bloquearse esperando retransmisión.
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-
-    # bind asocia el socket a una IP:puerto local. Desde acá, el OS entrega
-    # a este socket los datagramas UDP que lleguen a ese puerto.
+    # bind asocia el socket a IP:puerto local para recibir datagramas.
     sock.bind((args.host, args.port))
-
-    # Timeout de 1 segundo en recvfrom. Sin timeout, recvfrom bloquearía para
-    # siempre si no llegan paquetes y no podríamos imprimir stats periódicas ni
-    # salir limpiamente con Ctrl+C en algunos escenarios. Con timeout, el loop
-    # "despierta" cada segundo aunque no haya datos.
+    # Timeout para que el loop despierte periódicamente y pueda reportar stats
+    # aunque no lleguen paquetes.
     sock.settimeout(1.0)
 
     print(f"Escuchando UDP en {args.host}:{args.port}")
 
-    # --- Estado de secuencia ---
-    # expected_seq es el próximo seq que esperamos. None hasta recibir el primer
-    # paquete válido; así no contamos como "pérdida" lo que pasó antes de arrancar.
+    # --- Estado de secuencia / estadísticas ---
     expected_seq = None
-
-    # --- Contadores del intervalo de reporte ---
-    # Se resetean cada vez que imprimimos stats para ver el comportamiento reciente.
-    rx = 0       # paquetes válidos recibidos
-    bad = 0      # paquetes inválidos (no decodifican o fallan validación)
-    lost = 0     # paquetes que esperábamos pero no llegaron, estimado por saltos de seq
-    dup = 0      # duplicados exactos del paquete anterior esperado-1
-    ooo = 0      # fuera de orden / viejo (llegó tarde, pero no es el duplicado inmediato)
-
-    # --- Tiempos para reportes y jitter ---
-    last_report = time.monotonic()  # monotonic: reloj que solo avanza, no lo afectan cambios de hora
-    last_arrival = None             # momento de llegada del paquete válido anterior
-    jitters = []                    # diferencias absolutas de inter-arrival vs periodo esperado
-
-    # Periodo esperado entre paquetes, en ms. 10 ms = 100 paquetes/segundo.
-    # Se usa solo para una métrica simple de jitter en Fase 1.
-    expected_period_ms = 10.0
+    rx = bad = lost = dup = ooo = 0
+    last_report = time.monotonic()
+    last_arrival = None
+    jitters: list[float] = []
+    expected_period_ms = 1000.0 * SAMPLES_PER_FRAME / args.sample_rate
 
     try:
-        # Loop infinito: el servidor corre hasta que el usuario lo detenga.
         while True:
-            # recvfrom espera un datagrama UDP. Devuelve (bytes, (ip, puerto)).
-            # MAX_PACKET_SIZE limita cuánto leemos; si llega algo más grande, el
-            # resto se descarta a nivel socket (UDP es datagrama, no stream).
             try:
                 data, addr = sock.recvfrom(MAX_PACKET_SIZE)
             except socket.timeout:
-                # No llegó nada en este segundo. No es error; dejamos data=None
-                # para saltar el procesamiento y llegar al reporte periódico.
                 data = None
                 addr = None
             except OSError as e:
-                # Errores de socket (por ejemplo cierre inesperado). Los reportamos
-                # y seguimos; en Fase 1 preferimos robustez a terminar abruptamente.
                 print(f"error de socket: {e}")
                 data = None
                 addr = None
@@ -93,77 +149,68 @@ def main() -> None:
             now = time.monotonic()
 
             if data is not None:
-                # Intentamos decodificar. decode() valida magic, versión, tamaño, etc.
-                # Si algo está mal, lanza ProtocolError y lo contamos como "bad".
                 try:
                     pkt = decode(data)
                 except ProtocolError as e:
                     bad += 1
-                    # Mostramos el remitente para diagnosticar quién manda basura.
                     print(f"paquete inválido desde {addr}: {e}")
                 else:
                     rx += 1
 
-                    # Lógica de secuencia. seq es uint32 y puede dar wraparound.
+                    # Seguimiento de secuencia con wraparound uint32.
                     if expected_seq is None:
-                        # Primer paquete válido: inicializamos expectativa.
                         expected_seq = (pkt.seq + 1) & 0xFFFFFFFF
                     else:
-                        # diff > 0: llegó un seq más adelante de lo esperado => faltaron paquetes.
-                        # diff == 0: justo el esperado.
-                        # diff < 0: llegó viejo o duplicado.
                         diff = seq_diff(pkt.seq, expected_seq)
                         if diff == 0:
                             expected_seq = (pkt.seq + 1) & 0xFFFFFFFF
                         elif diff > 0:
-                            # Contamos los paquetes saltados como perdidos.
-                            # Ej: esperaba 10, llegó 13 => perdidos 10,11,12 = 3 paquetes.
                             lost += diff
                             expected_seq = (pkt.seq + 1) & 0xFFFFFFFF
                         else:
-                            # diff negativo: el paquete está "atrás" de lo esperado.
-                            # -1 suele ser duplicado del último aceptado; otros negativos
-                            # son reordenamientos tardíos. En Fase 1 solo los contamos.
                             if diff == -1:
                                 dup += 1
                             else:
                                 ooo += 1
 
-                    # Jitter simple: variación del tiempo entre llegadas.
-                    # Comparamos el inter-arrival real con el periodo esperado (10 ms).
-                    # No es jitter RFC3550 completo, pero sirve como indicador rápido.
+                    # Jitter simple de inter-arrival.
                     if last_arrival is not None:
                         inter_arrival_ms = (now - last_arrival) * 1000.0
                         jitters.append(abs(inter_arrival_ms - expected_period_ms))
                     last_arrival = now
 
-            # Reporte cada ~1 segundo. Usamos monotonic para que no se vea afectado
-            # por cambios del reloj del sistema.
+                    # Empujamos el payload PCM16 mono al jitter buffer. El callback
+                    # de audio lo consumirá a su ritmo; este push es no bloqueante
+                    # salvo el lock corto interno del buffer.
+                    if player is not None:
+                        buffer.push(pkt.payload)
+
+            # Reporte periódico.
             if now - last_report >= 1.0:
                 jitter_ms = (sum(jitters) / len(jitters)) if jitters else 0.0
                 total = rx + lost
                 loss_pct = (lost / total * 100.0) if total else 0.0
+                buf = buffer.stats()
                 print(
                     f"rx={rx} loss={lost}({loss_pct:.2f}%) "
-                    f"dup={dup} ooo={ooo} bad={bad} jitter~{jitter_ms:.2f}ms"
+                    f"dup={dup} ooo={ooo} bad={bad} jitter~{jitter_ms:.2f}ms "
+                    f"buf={buf.queued_frames} pre={int(buf.prebuffering)} "
+                    f"und={buf.underruns} ovr={buf.overruns}"
                 )
-                # Reseteamos contadores del intervalo para que el próximo reporte
-                # muestre el estado reciente, no acumulado desde el inicio.
                 rx = bad = lost = dup = ooo = 0
                 jitters.clear()
                 last_report = now
 
     except KeyboardInterrupt:
-        # Ctrl+C genera KeyboardInterrupt. Lo atrapamos para salir prolijo.
         print("\nServidor detenido por el usuario")
     finally:
-        # finally se ejecuta siempre: cierre normal, Ctrl+C o excepción.
-        # Cerrar el socket libera el puerto inmediatamente.
+        # Cerramos primero el socket (deja de recibir) y luego el audio.
+        # El orden importa poco en la práctica, pero es prolijo: no entran más
+        # paquetes mientras apagamos la salida.
         sock.close()
+        if player is not None:
+            player.stop()
 
 
-# Este guard hace que main() solo corra cuando ejecutás este archivo como módulo:
-#   python -m server.main
-# Si alguien lo importa (from server.main import main), no se ejecuta solo.
 if __name__ == "__main__":
     main()
