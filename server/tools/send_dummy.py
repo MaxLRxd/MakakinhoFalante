@@ -24,6 +24,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=UDP_PORT, help="Puerto UDP del servidor")
     parser.add_argument("--rate", type=float, default=100.0, help="Paquetes por segundo")
     parser.add_argument("--seconds", type=float, default=0.0, help="Duración; 0 = infinito")
+    parser.add_argument("--token", type=int, default=0, help="Token compartido opcional (0=sin token)")
     args = parser.parse_args()
 
     # Validación básica para evitar división por cero o sleep negativo.
@@ -74,7 +75,12 @@ def main() -> None:
             ts_ms = int(time.monotonic() * 1000) & 0xFFFFFFFFFFFFFFFF
 
             # encode() arma cabecera+payload; sendto() manda el datagrama UDP.
-            packet = encode(seq=seq, timestamp_ms=ts_ms, payload=payload)
+            packet = encode(
+                seq=seq,
+                timestamp_ms=ts_ms,
+                payload=payload,
+                token=args.token if args.token else None,
+            )
             sock.sendto(packet, (args.host, args.port))
 
             # Avanzamos secuencia con wraparound uint32.

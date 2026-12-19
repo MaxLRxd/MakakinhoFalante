@@ -204,12 +204,12 @@ Tareas:
 **Objetivo:** estabilidad en sesiones largas y redes imperfectas.
 
 Tareas:
-- [ ] Jitter buffer adaptativo (ajustar objetivo según varianza de llegada).
-- [ ] Compensación de drift de reloj (drop/insert de frames o resampling adaptativo).
-- [ ] Detección de pérdida/reconexión: timeout de paquetes, no crashear si el celular desaparece.
-- [ ] Detección de silencio / VAD opcional para no enviar silencio.
-- [ ] Tests de carga: paquetes desordenados, duplicados, perdidos y basura.
-- [ ] Token compartido opcional para descartar emisores no autorizados.
+- [x] Jitter buffer adaptativo (ajustar objetivo según varianza de llegada).
+- [x] Compensación de drift de reloj (drop/insert de frames o resampling adaptativo).
+- [x] Detección de pérdida/reconexión: timeout de paquetes, no crashear si el celular desaparece.
+- [x] Detección de silencio / VAD opcional para no enviar silencio.
+- [x] Tests de carga: paquetes desordenados, duplicados, perdidos y basura.
+- [x] Token compartido opcional para descartar emisores no autorizados.
 
 **Criterio de aceptación:** sesión de 30+ minutos sin degradación de latencia, sin crashes ante cortes de red y con recuperación automática.
 
@@ -217,11 +217,11 @@ Tareas:
 
 ### Fase 6 — Extras
 
-- [ ] Compresión Opus (`opuslib` en Python, códec nativo en Android).
-- [ ] Control remoto: mute/unmute y VU meter en la app.
-- [ ] Autodescubrimiento/conexión automática mobile: evitar ingreso manual de IP/puerto. Opciones a evaluar: mDNS/Bonjour (`_makakinho._udp`), broadcast UDP de anuncio del servidor, QR/código de emparejamiento, o "último servidor conocido" + escaneo rápido. La app debe mostrar servidores detectados, permitir conectar con un toque y conservar override manual.
+- [x] Compresión Opus (`opuslib` en Python, códec nativo en Android). *(opcional: `--codec opus` + `requirements-opus.txt`; Android MediaCodec 10+ con fallback PCM)*
+- [x] Control remoto: mute/unmute y VU meter en la app.
+- [x] Autodescubrimiento/conexión automática mobile: evitar ingreso manual de IP/puerto. Opciones a evaluar: mDNS/Bonjour (`_makakinho._udp`), broadcast UDP de anuncio del servidor, QR/código de emparejamiento, o "último servidor conocido" + escaneo rápido. La app debe mostrar servidores detectados, permitir conectar con un toque y conservar override manual. *(broadcast UDP :5006 `MFDS`+JSON, lista en la app, conexión al toque, prefs de último servidor + override manual)*
 - [x] Empaquetado del servidor con PyInstaller (incluir hook de PortAudio). *(--onedir, script build_windows.ps1, launcher run_server.py)*
-- [ ] Documentar protocolo y arquitectura final en `README.md`.
+- [x] Documentar protocolo y arquitectura final en `README.md`.
 
 ---
 
@@ -283,10 +283,10 @@ MakakinhoFalante/
 
 ## 6. Orden de trabajo recomendado (checklist global)
 
-- [ ] Fase 0 — Entorno verificado
-- [ ] Fase 1 — Protocolo + servidor de transporte
-- [ ] Fase 2 — Reproducción estable con jitter buffer
-- [ ] Fase 3 — Cliente Android con foreground service
-- [ ] Fase 4 — Integración con VB-Cable validada
-- [ ] Fase 5 — Robustez (drift, reconexión, seguridad)
-- [ ] Fase 6 — Extras y empaquetado
+- [x] Fase 0 — Entorno verificado
+- [x] Fase 1 — Protocolo + servidor de transporte
+- [x] Fase 2 — Reproducción estable con jitter buffer
+- [x] Fase 3 — Cliente Android con foreground service
+- [x] Fase 4 — Integración con VB-Cable validada
+- [x] Fase 5 — Robustez (drift, reconexión, seguridad)
+- [x] Fase 6 — Extras y empaquetado

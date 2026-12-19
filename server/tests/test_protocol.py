@@ -11,7 +11,17 @@ import struct
 
 import pytest
 
-from server.config import HEADER_FMT, HEADER_SIZE, MAGIC, PAYLOAD_BYTES, VERSION
+from server.config import (
+    FLAG_MUTE,
+    FLAG_OPUS,
+    FLAG_SILENCE,
+    HEADER_FMT,
+    HEADER_SIZE,
+    MAGIC,
+    MAX_OPUS_PAYLOAD,
+    PAYLOAD_BYTES,
+    VERSION,
+)
 from server.protocol import Packet, ProtocolError, decode, encode, seq_diff
 
 
@@ -113,6 +123,61 @@ def test_encode_rejects_odd_payload():
     """La validación también debe existir del lado emisor."""
     with pytest.raises(ProtocolError, match="longitud par"):
         encode(seq=1, timestamp_ms=1, payload=b"\x00")
+
+
+def test_silence_empty_payload_round_trip():
+    """VAD/mute pueden enviar solo cabecera (sin 960 bytes de ceros)."""
+    raw = encode(seq=7, timestamp_ms=99, payload=b"", flags=FLAG_SILENCE)
+    pkt = decode(raw)
+    assert len(raw) == HEADER_SIZE
+    assert pkt.payload == b""
+    assert pkt.flags & FLAG_SILENCE
+
+
+def test_mute_empty_payload_round_trip():
+    raw = encode(seq=8, timestamp_ms=100, payload=b"", flags=FLAG_MUTE)
+    pkt = decode(raw)
+    assert pkt.payload == b""
+    assert pkt.flags & FLAG_MUTE
+
+
+def test_empty_payload_without_flag_still_rejected():
+    raw = encode(seq=9, timestamp_ms=101, payload=b"")
+    with pytest.raises(ProtocolError, match="tamaño de payload inesperado"):
+        decode(raw)
+
+
+def test_opus_variable_payload_round_trip():
+    """Un frame Opus no es PCM16: longitud variable e impar permitida."""
+    payload = b"\x01\x02\x03\x04\x05"
+    raw = encode(seq=10, timestamp_ms=102, payload=payload, flags=FLAG_OPUS)
+    pkt = decode(raw)
+    assert pkt.flags & FLAG_OPUS
+    assert pkt.payload == payload
+
+
+def test_opus_empty_payload_rejected():
+    raw = encode(seq=11, timestamp_ms=103, payload=b"", flags=FLAG_OPUS)
+    with pytest.raises(ProtocolError, match="Opus sin payload"):
+        decode(raw)
+
+
+def test_opus_oversized_payload_rejected():
+    raw = encode(
+        seq=12,
+        timestamp_ms=104,
+        payload=b"\x00" * (MAX_OPUS_PAYLOAD + 1),
+        flags=FLAG_OPUS,
+    )
+    with pytest.raises(ProtocolError, match="demasiado grande"):
+        decode(raw)
+
+
+def test_token_with_silence_empty_payload():
+    raw = encode(seq=13, timestamp_ms=105, payload=b"", flags=FLAG_SILENCE, token=0x12345678)
+    pkt = decode(raw)
+    assert pkt.token == 0x12345678
+    assert pkt.payload == b""
 
 
 def test_seq_wraparound_diff():

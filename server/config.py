@@ -33,10 +33,14 @@ HEADER_SIZE = struct.calcsize(HEADER_FMT)
 
 # Flags de protocolo
 FLAG_MUTE = 0x01      # payload debe tratarse como silencio
-FLAG_SILENCE = 0x02   # VAD detectó silencio; payload puede ser silencio
+FLAG_SILENCE = 0x02   # VAD detectó silencio; payload puede ser vacío o silencio
 FLAG_TOKEN = 0x04     # paquete incluye token uint32 antes del payload de audio
+FLAG_OPUS = 0x08      # payload es un frame Opus (tamaño variable, no PCM16)
 
 TOKEN_BYTES = 4       # uint32 shared token cuando FLAG_TOKEN está activo
+
+# Tamaño máximo razonable de un frame Opus mono (un frame de 60 ms cabe holgado).
+MAX_OPUS_PAYLOAD = 1276
 
 # ---------------------------------------------------------------------------
 # Audio
@@ -77,9 +81,24 @@ JITTER_BUFFER_MAX_MS = 400
 ADAPTIVE_JITTER = True
 JITTER_ADAPT_WINDOW = 100  # frames para estimar varianza
 JITTER_ADAPT_STEP_MS = 20
+# Umbrales (ms) para subir/bajar el prebuffer objetivo según el jitter EWMA.
+JITTER_HIGH_MS = 15.0
+JITTER_LOW_MS = 5.0
+
+# Compensación de drift de reloj (drop/insert de frames):
+# si el nivel del buffer permanece por encima/delante del watermark durante
+# N pop()s consecutivos, se descarta/duplica un frame.
+DRIFT_HIGH_TICKS = 20
+DRIFT_LOW_TICKS = 5
 
 # Si no llegan paquetes por este tiempo, se considera desconectado.
 RECONNECT_TIMEOUT_MS = 1500
+
+# En caso de huecos de secuencia: máximo de frames de silencio que rellenamos
+# por pérdida. Huecos más grandes que RESYNC_GAP_FRAMES se tratan como
+# resincronización (la fuente reinició la secuencia o hubo un corte largo).
+MAX_LOSS_PAD_FRAMES = 10
+RESYNC_GAP_FRAMES = 50
 
 # Cantidad de frames por bloque de audio que pide el callback de sounddevice.
 # 1 frame = 10 ms; coincide con el tamaño de paquete que recibimos por UDP.
@@ -121,6 +140,12 @@ DISCOVERY_MAGIC = b"MFDS"
 
 # Token compartido opcional (0 = deshabilitado). Si se configura, el cliente debe enviarlo.
 SHARED_TOKEN = 0
+
+# Códec de audio. "pcm" es el modo por defecto (sin dependencias).
+# "opus" requiere opuslib + libopus y habilita además decodificar paquetes FLAG_OPUS.
+DEFAULT_CODEC = "pcm"
+CODEC_PCM = "pcm"
+CODEC_OPUS = "opus"
 
 # Tamaño máximo que aceptamos en recvfrom. Incluye cabecera + payload esperado
 # + token opcional + margen.

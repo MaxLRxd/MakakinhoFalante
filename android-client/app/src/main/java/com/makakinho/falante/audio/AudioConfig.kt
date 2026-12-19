@@ -30,4 +30,13 @@ object AudioConfig {
 
     // Placeholder visible en la UI; el usuario debe poner la IP RNDIS real.
     const val DEFAULT_HOST = "10.77.240.218"
+
+    // VAD simple por RMS: por debajo de este RMS (PCM16, 0..32768) se considera silencio.
+    const val VAD_RMS_THRESHOLD = 350.0
+
+    // Hangover: frames consecutivos de silencio antes de dejar de enviar audio.
+    const val VAD_HANGOVER_FRAMES = 15
+
+    // Bitrate Opus sugerido para voz (bps).
+    const val OPUS_BITRATE = 24000
 }

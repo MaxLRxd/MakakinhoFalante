@@ -3,23 +3,30 @@
 Formato v2 (little-endian):
     magic        2 bytes  b"MF"
     version      1 byte
-    flags        1 byte   FLAG_MUTE|FLAG_SILENCE|FLAG_TOKEN
+    flags        1 byte   FLAG_MUTE|FLAG_SILENCE|FLAG_TOKEN|FLAG_OPUS
     seq          4 bytes  uint32
     timestamp_ms 8 bytes  uint64
     [token]      4 bytes  uint32 opcional si FLAG_TOKEN
-    payload      N bytes  PCM16 mono
+    payload      N bytes
+        - PCM16 mono de 960 bytes (10 ms a 48 kHz) por defecto.
+        - vacío si FLAG_MUTE o FLAG_SILENCE (VAD/mute sin gastar ancho de banda).
+        - tamaño variable (máx. MAX_OPUS_PAYLOAD) si FLAG_OPUS.
 
-Total cabecera: 16 bytes. Payload de audio: 960 bytes.
+Total cabecera sin token: 16 bytes. Payload PCM de audio: 960 bytes.
 """
 
 import struct
 from dataclasses import dataclass
 
 from .config import (
+    FLAG_MUTE,
+    FLAG_OPUS,
+    FLAG_SILENCE,
     FLAG_TOKEN,
     HEADER_FMT,
     HEADER_SIZE,
     MAGIC,
+    MAX_OPUS_PAYLOAD,
     PAYLOAD_BYTES,
     TOKEN_BYTES,
     VERSION,
@@ -56,7 +63,9 @@ def encode(
     token: int | None = None,
 ) -> bytes:
     """Serializa un paquete a bytes para enviarlo por UDP."""
-    if len(payload) % 2 != 0:
+    # Opus es un flujo comprimido: su longitud no tiene por qué ser par.
+    # El resto (PCM16, silencio vacío) sí debe mantener paridad.
+    if not (flags & FLAG_OPUS) and len(payload) % 2 != 0:
         raise ProtocolError(f"payload PCM16 debe tener longitud par, recibido {len(payload)}")
 
     flags = flags & 0xFF
@@ -101,12 +110,24 @@ def decode(data: bytes) -> Packet:
         rest = rest[TOKEN_BYTES:]
 
     payload = rest
-    if len(payload) % 2 != 0:
-        raise ProtocolError(f"payload PCM16 impar: {len(payload)} bytes")
-    if len(payload) != PAYLOAD_BYTES:
-        raise ProtocolError(
-            f"tamaño de payload inesperado: {len(payload)} bytes, esperado {PAYLOAD_BYTES}"
-        )
+    if flags & FLAG_OPUS:
+        if len(payload) == 0:
+            raise ProtocolError("paquete Opus sin payload")
+        if len(payload) > MAX_OPUS_PAYLOAD:
+            raise ProtocolError(
+                f"payload Opus demasiado grande: {len(payload)} bytes > {MAX_OPUS_PAYLOAD}"
+            )
+    else:
+        # Silencio/mute pueden viajar sin payload para ahorrar ancho de banda.
+        if len(payload) == 0 and (flags & (FLAG_SILENCE | FLAG_MUTE)):
+            pass
+        else:
+            if len(payload) % 2 != 0:
+                raise ProtocolError(f"payload PCM16 impar: {len(payload)} bytes")
+            if len(payload) != PAYLOAD_BYTES:
+                raise ProtocolError(
+                    f"tamaño de payload inesperado: {len(payload)} bytes, esperado {PAYLOAD_BYTES}"
+                )
 
     return Packet(
         version=version,

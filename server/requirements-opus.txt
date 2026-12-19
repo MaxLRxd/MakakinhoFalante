@@ -1,0 +1,5 @@
+# Dependencia opcional para compresión Opus en el servidor (Fase 6).
+# Además de opuslib hace falta libopus en el sistema (en Windows, por ejemplo,
+# el DLL de libopus accesible en PATH). Instalar con:
+#   pip install -r server/requirements-opus.txt
+opuslib

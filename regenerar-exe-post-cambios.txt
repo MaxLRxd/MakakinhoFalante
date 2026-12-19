@@ -1,0 +1,5 @@
+.\scripts\build_windows.ps1 -Clean
+
+El script usa automáticamente el Python del venv server\.venv. Si alguna vez faltan las dependencias de empaquetado:
+server\.venv\Scripts\python.exe -m pip install -r server\requirements-dev.txt
+.\scripts\build_windows.ps1 -Clean

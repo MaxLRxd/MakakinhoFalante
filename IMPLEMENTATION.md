@@ -206,10 +206,10 @@ Una vez que el flujo básico funciona, atacar estos problemas en orden de impact
 
 ## Checklist rápido de progreso
 
-- [ ] Fase 0: entorno PC + Android + red configurados
-- [ ] Fase 1: UDP dummy funcionando
-- [ ] Fase 2: Android manda PCM real
-- [ ] Fase 3: PC reproduce por parlantes
-- [ ] Fase 4: PC reproduce por CABLE Input, app externa lo reconoce como mic
-- [ ] Fase 5: reconexión + jitter buffer
-- [ ] Fase 6: extras según necesidad
+- [x] Fase 0: entorno PC + Android + red configurados
+- [x] Fase 1: UDP dummy funcionando
+- [x] Fase 2: Android manda PCM real
+- [x] Fase 3: PC reproduce por parlantes
+- [x] Fase 4: PC reproduce por CABLE Input, app externa lo reconoce como mic
+- [x] Fase 5: reconexión + jitter buffer
+- [x] Fase 6: extras según necesidad

@@ -2,12 +2,29 @@
     <string name="app_name">MakakinhoFalante</string>
     <string name="host_hint">IP del servidor (PC)</string>
     <string name="port_hint">Puerto UDP</string>
+    <string name="token_hint">Token compartido (opcional, 0 = sin token)</string>
     <string name="default_host">10.77.240.218</string>
     <string name="default_port">5005</string>
+    <string name="default_token">0</string>
     <string name="start">Iniciar</string>
     <string name="stop">Detener</string>
+    <string name="mute">Silenciar</string>
+    <string name="unmute">Activar mic</string>
+    <string name="vu_label">Nivel</string>
+    <string name="vad_label">VAD: no enviar silencio</string>
+    <string name="opus_label">Opus (experimental, Android 10+)</string>
+    <string name="discovery_title">Servidores detectados</string>
+    <string name="discover">Buscar de nuevo</string>
+    <string name="discovery_hint">Iniciá el servidor en la PC o ingresá la IP manualmente.</string>
+    <string name="discovery_searching">Buscando servidores en la red...</string>
+    <string name="discovery_found">Servidores detectados: %1$d. Tocá uno para conectar.</string>
+    <string name="discovery_selected">Servidor seleccionado: %1$s</string>
+    <string name="discovery_token_required">Requiere token compartido</string>
+    <string name="discovery_running_hint">Detené la transmisión para cambiar de servidor.</string>
     <string name="status_idle">Inactivo</string>
     <string name="status_starting">Iniciando...</string>
     <string name="status_missing_permission">Falta permiso de micrófono</string>
     <string name="status_missing_notification_permission">Falta permiso de notificaciones</string>
+    <string name="status_invalid_port">Puerto inválido (1-65535)</string>
+    <string name="status_invalid_token">Token inválido (decimal o 0xhex)</string>
 </resources>

@@ -1,18 +1,17 @@
 """Servidor UDP de MakakinhoFalante.
 
-Fase 1: recepción, validación y estadísticas de paquetes UDP.
-Fase 2: además reproduce el audio recibido usando un jitter buffer y un
-OutputStream de sounddevice.
-
-Flujo en Fase 2:
-    UDP recvfrom -> decode -> jitter_buffer.push(payload)
+Flujo:
+    UDP recvfrom -> decode -> SessionTracker -> jitter_buffer.push(payload)
     sounddevice callback -> jitter_buffer.pop() -> outdata (estéreo)
 
-La red produce; el audio consume. El buffer los desacopla para absorber jitter.
+Fase 1: recepción, validación y estadísticas de paquetes UDP.
+Fase 2: reproducción con jitter buffer y OutputStream de sounddevice.
+Fase 5: jitter adaptativo, drift, reconexión, lotes perdidos/tardíos y token.
+Fase 6: Opus opcional, anuncio broadcast para autodescubrimiento y flags de
+mute/silencio (VAD) enviados por el cliente Android.
 """
 
 import argparse
-import json
 import socket
 import threading
 import time
@@ -20,32 +19,42 @@ import time
 from .config import (
     ADAPTIVE_JITTER,
     BLOCK_FRAMES,
+    CODEC_OPUS,
+    CODEC_PCM,
+    DEFAULT_CODEC,
     DISCOVERY_INTERVAL_MS,
-    DISCOVERY_MAGIC,
     DISCOVERY_PORT,
+    DRIFT_HIGH_TICKS,
+    DRIFT_LOW_TICKS,
     FLAG_MUTE,
+    FLAG_OPUS,
     FLAG_SILENCE,
     JITTER_ADAPT_STEP_MS,
     JITTER_BUFFER_MAX_MS,
     JITTER_BUFFER_MIN_MS,
     JITTER_BUFFER_MS,
+    MAX_LOSS_PAD_FRAMES,
     MAX_PACKET_SIZE,
     OUTPUT_CHANNELS,
     OUTPUT_DEVICE_NAME,
     PAYLOAD_BYTES,
     PREFERRED_HOST_APIS,
     RECONNECT_TIMEOUT_MS,
+    RESYNC_GAP_FRAMES,
     SAMPLE_RATE,
     SAMPLES_PER_FRAME,
     SHARED_TOKEN,
     UDP_IP,
     UDP_PORT,
 )
-from .firewall import ensure_firewall_rule
 from .devices import format_device, list_output_devices, resolve_output_device
+from .discovery import build_announcement
+from .firewall import ensure_firewall_rule
 from .jitter_buffer import JitterBuffer
+from .opus_codec import OpusDecoder, OpusUnavailableError, create_decoder_if_available
 from .player import AudioPlayer
-from .protocol import ProtocolError, decode, seq_diff
+from .protocol import ProtocolError, decode
+from .session import SessionTracker
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -73,6 +82,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--token", type=int, default=SHARED_TOKEN, help="Token compartido opcional (0=deshabilitado)")
     parser.add_argument("--no-discovery", action="store_true", help="No anunciar servidor por UDP broadcast")
     parser.add_argument("--no-adaptive-jitter", action="store_true", help="Deshabilita jitter buffer adaptativo")
+    parser.add_argument(
+        "--codec",
+        choices=(CODEC_PCM, CODEC_OPUS),
+        default=DEFAULT_CODEC,
+        help="Códec esperado/anunciado. opus requiere opuslib+libopus; en pcm se acepta PCM crudo.",
+    )
     return parser
 
 
@@ -98,7 +113,19 @@ def main() -> None:
         if args.firewall_check_only:
             return
 
-    # --- Configuraci?n del buffer ---
+    # --- Códec Opus opcional ---
+    opus_decoder: OpusDecoder | None = None
+    if args.codec == CODEC_OPUS:
+        try:
+            opus_decoder = OpusDecoder()
+        except OpusUnavailableError as exc:
+            print(f"Error: {exc}")
+            raise SystemExit(1)
+    else:
+        # En modo PCM aceptamos también paquetes Opus si el equipo tiene Opus.
+        opus_decoder = create_decoder_if_available()
+
+    # --- Configuración del buffer ---
     frame_ms = SAMPLES_PER_FRAME * 1000 / args.sample_rate
     prebuffer_frames = max(1, int(JITTER_BUFFER_MS / frame_ms))
     min_prebuffer_frames = max(1, int(JITTER_BUFFER_MIN_MS / frame_ms))
@@ -110,6 +137,8 @@ def main() -> None:
         max_frames=max_frames,
         min_prebuffer_frames=min_prebuffer_frames,
         adapt_step_frames=adapt_step,
+        drift_high_ticks=DRIFT_HIGH_TICKS,
+        drift_low_ticks=DRIFT_LOW_TICKS,
     )
     silence = bytes(PAYLOAD_BYTES)
 
@@ -119,14 +148,13 @@ def main() -> None:
     def discovery_loop() -> None:
         sock_d = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock_d.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        payload = json.dumps({
-            "magic": "MFDS",
-            "name": socket.gethostname(),
-            "port": args.port,
-            "sample_rate": args.sample_rate,
-            "protocol": 2,
-        }).encode("utf-8")
-        msg = DISCOVERY_MAGIC + payload
+        msg = build_announcement(
+            name=socket.gethostname(),
+            port=args.port,
+            sample_rate=args.sample_rate,
+            codec=args.codec,
+            requires_token=bool(args.token),
+        )
         while not stop_discovery.is_set():
             try:
                 sock_d.sendto(msg, ("<broadcast>", DISCOVERY_PORT))
@@ -137,6 +165,7 @@ def main() -> None:
 
     if not args.no_discovery:
         threading.Thread(target=discovery_loop, name="discovery", daemon=True).start()
+
     # --- Selección y apertura de audio ---
     player = None
     if not args.no_audio:
@@ -166,7 +195,8 @@ def main() -> None:
         print(
             f"Audio iniciado: {args.sample_rate} Hz, {OUTPUT_CHANNELS}ch, "
             f"block={SAMPLES_PER_FRAME * BLOCK_FRAMES} frames, "
-            f"prebuffer={prebuffer_frames} frames, max={max_frames} frames"
+            f"prebuffer={prebuffer_frames} frames, max={max_frames} frames, "
+            f"codec={args.codec}"
         )
 
     # --- Socket UDP ---
@@ -180,17 +210,17 @@ def main() -> None:
 
     print(f"Escuchando UDP en {args.host}:{args.port}")
 
-    # --- Estado de secuencia / estad?sticas ---
-    expected_seq = None
-    rx = bad = lost = dup = ooo = unauth = 0
-    last_report = time.monotonic()
-    last_arrival = None
-    last_packet_at = None
-    connected = False
-    jitters: list[float] = []
-    drift_samples = 0
-    expected_period_ms = 1000.0 * SAMPLES_PER_FRAME / args.sample_rate
+    # --- Estado de sesión / estadísticas ---
+    session = SessionTracker(
+        timeout_ms=RECONNECT_TIMEOUT_MS,
+        token=args.token,
+        max_pad_frames=MAX_LOSS_PAD_FRAMES,
+        resync_gap_frames=RESYNC_GAP_FRAMES,
+    )
     adaptive_jitter = ADAPTIVE_JITTER and not args.no_adaptive_jitter
+    last_report = time.monotonic()
+    last_underruns = 0
+    opus_warned = False
 
     try:
         while True:
@@ -203,88 +233,87 @@ def main() -> None:
                 print(f"error de socket: {e}")
                 data = None
                 addr = None
+                time.sleep(0.05)
 
             now = time.monotonic()
 
-            if data is not None:
+            if data is not None and addr is not None:
                 try:
                     pkt = decode(data)
                 except ProtocolError as e:
-                    bad += 1
+                    session.mark_bad()
                     print(f"paquete inválido desde {addr}: {e}")
                 else:
-                    if args.token and pkt.token != (args.token & 0xFFFFFFFF):
-                        unauth += 1
-                        continue
+                    outcome = session.on_packet(pkt, addr, now)
+                    if outcome.accepted:
+                        if outcome.just_connected:
+                            print(f"Fuente conectada: {addr}")
+                        if player is not None:
+                            if outcome.reset_buffer:
+                                buffer.reset()
+                                last_underruns = 0
+                            for _ in range(outcome.pad_frames):
+                                buffer.push(silence)
 
-                    if not connected:
-                        connected = True
-                        print(f"Fuente conectada: {addr}")
-                    last_packet_at = now
-                    rx += 1
-
-                    if expected_seq is None:
-                        expected_seq = (pkt.seq + 1) & 0xFFFFFFFF
-                    else:
-                        diff = seq_diff(pkt.seq, expected_seq)
-                        if diff == 0:
-                            expected_seq = (pkt.seq + 1) & 0xFFFFFFFF
-                        elif diff > 0:
-                            lost += diff
-                            if player is not None:
-                                missing = min(diff, 10)
-                                drift_samples += missing
-                                for _ in range(missing):
-                                    buffer.push(silence)
-                            expected_seq = (pkt.seq + 1) & 0xFFFFFFFF
-                        else:
-                            if diff == -1:
-                                dup += 1
+                            decoded: bytes | None
+                            if pkt.flags & FLAG_OPUS:
+                                if opus_decoder is None:
+                                    session.mark_bad()
+                                    if not opus_warned:
+                                        print("Paquete Opus recibido pero Opus no está disponible; se descarta")
+                                        opus_warned = True
+                                    decoded = None
+                                else:
+                                    try:
+                                        decoded = opus_decoder.decode(pkt.payload)
+                                    except Exception as exc:
+                                        session.mark_bad()
+                                        print(f"frame Opus inválido: {exc}")
+                                        decoded = None
+                            elif pkt.flags & (FLAG_MUTE | FLAG_SILENCE):
+                                decoded = silence
                             else:
-                                ooo += 1
+                                decoded = pkt.payload
 
-                    if last_arrival is not None:
-                        inter_arrival_ms = (now - last_arrival) * 1000.0
-                        jitters.append(abs(inter_arrival_ms - expected_period_ms))
-                    last_arrival = now
+                            if decoded is not None:
+                                buffer.push(decoded)
 
-                    if player is not None:
-                        payload = silence if (pkt.flags & (FLAG_MUTE | FLAG_SILENCE)) else pkt.payload
-                        buffer.push(payload)
-
-            # Detecci?n de desconexi?n / reconexi?n
-            if connected and last_packet_at is not None and (now - last_packet_at) * 1000 > RECONNECT_TIMEOUT_MS:
-                connected = False
-                expected_seq = None
-                last_arrival = None
+            # Detección de desconexión / reconexión
+            if session.check_timeout(now):
                 buffer.reset()
-                print(f"Fuente desconectada: sin paquetes por {RECONNECT_TIMEOUT_MS} ms; esperando reconexi?n")
-
-            # Reporte peri?dico.
-            if now - last_report >= 1.0:
-                jitter_ms = (sum(jitters) / len(jitters)) if jitters else 0.0
-                total = rx + lost
-                loss_pct = (lost / total * 100.0) if total else 0.0
-                if adaptive_jitter and jitters:
-                    buffer.adapt(jitter_ms)
-                buf = buffer.stats()
+                last_underruns = 0
                 print(
-                    f"rx={rx} loss={lost}({loss_pct:.2f}%) dup={dup} ooo={ooo} bad={bad} unauth={unauth} "
-                    f"jitter~{jitter_ms:.2f}ms buf={buf.queued_frames} tgt={buffer.target_prebuffer_frames} "
-                    f"pre={int(buf.prebuffering)} und={buf.underruns} ovr={buf.overruns} drift={drift_samples} "
-                    f"{'up' if connected else 'wait'}"
+                    f"Fuente desconectada: sin paquetes por {RECONNECT_TIMEOUT_MS} ms; "
+                    "esperando reconexión"
                 )
-                rx = bad = lost = dup = ooo = unauth = 0
-                drift_samples = 0
-                jitters.clear()
+
+            # Reporte periódico.
+            if now - last_report >= 1.0:
+                stats = session.snapshot(reset=True)
+                buf = buffer.stats()
+                underruns_recent = max(0, buf.underruns - last_underruns)
+                last_underruns = buf.underruns
+                if adaptive_jitter:
+                    buffer.adapt(stats.jitter_ms, underruns_recent)
+                buf = buffer.stats()
+                total = stats.rx + stats.lost
+                loss_pct = (stats.lost / total * 100.0) if total else 0.0
+                print(
+                    f"rx={stats.rx} loss={stats.lost}({loss_pct:.2f}%) dup={stats.dup} "
+                    f"ooo={stats.ooo} bad={stats.bad} unauth={stats.unauth} resync={stats.resync} "
+                    f"jitter~{stats.jitter_ms:.2f}ms buf={buf.queued_frames} "
+                    f"tgt={buffer.target_prebuffer_frames} pre={int(buf.prebuffering)} "
+                    f"und={buf.underruns} ovr={buf.overruns} "
+                    f"drift_drop={buf.drift_dropped} drift_ins={buf.drift_inserted} "
+                    f"{'up' if stats.connected else 'wait'}"
+                )
                 last_report = now
 
     except KeyboardInterrupt:
         print("\nServidor detenido por el usuario")
     finally:
+        stop_discovery.set()
         # Cerramos primero el socket (deja de recibir) y luego el audio.
-        # El orden importa poco en la práctica, pero es prolijo: no entran más
-        # paquetes mientras apagamos la salida.
         sock.close()
         if player is not None:
             player.stop()
